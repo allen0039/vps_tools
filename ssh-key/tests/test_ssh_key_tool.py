@@ -457,6 +457,39 @@ class SSHKeyTests(unittest.TestCase):
         self.assertIn("10. 手动确认已用密钥登录", out.getvalue())
         self.assertEqual(self.m.load(state["id"])["phase"], "committed")
 
+    def test_menu_adds_public_key_extracted_locally_from_private_key(self):
+        public_key = tool.run(["ssh-keygen", "-y", "-f", str(self.key_folder / "key1")]).strip()
+        fingerprint = self.m.parse_keys(self.material[1])[0]["fingerprint"]
+        out = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("sys.stdout", out), \
+                mock.patch("builtins.input", side_effect=["2", "5", "", "2", "5", public_key, "y", "0"]):
+            tool.menu(self.m)
+        self.assertIn('ssh-keygen -y -f "私钥文件路径"', out.getvalue())
+        self.assertIn(fingerprint, out.getvalue())
+        state = self.m.active()
+        self.assertEqual(state["phase"], "await_key")
+        self.assertEqual(state["expected_fingerprints"], [fingerprint])
+        self.assertTrue(self.key_path.read_bytes().startswith(self.key_original))
+        self.assertIn(public_key.encode(), self.key_path.read_bytes())
+
+    @unittest.skipUnless(hasattr(os, "memfd_create") and Path("/proc/self/fd").is_dir(), "需要 Linux 内存文件")
+    def test_menu_extracts_pasted_private_key_without_storing_it(self):
+        private_key = (self.key_folder / "key1").read_bytes()
+        fingerprint = self.m.parse_keys(self.material[1])[0]["fingerprint"]
+        out = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("sys.stdout", out), \
+                mock.patch.object(tool, "read_private_key", return_value=bytearray(private_key)), \
+                mock.patch("builtins.input", side_effect=["2", "6", "y", "y", "0"]):
+            tool.menu(self.m)
+        state = self.m.active()
+        self.assertEqual(state["phase"], "await_key")
+        self.assertEqual(state["expected_fingerprints"], [fingerprint])
+        self.assertTrue(self.key_path.read_bytes().startswith(self.key_original))
+        self.assertNotIn(b"PRIVATE KEY", self.key_path.read_bytes())
+        self.assertNotIn("PRIVATE KEY", json.dumps(state))
+        self.assertIn(fingerprint, out.getvalue())
+        self.assertNotIn("PRIVATE KEY", out.getvalue())
+
     def test_confirmation_command_retains_sudo_auth_environment(self):
         state = self.m.start("root")
         state["user"] = "alice"

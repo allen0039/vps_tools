@@ -21,13 +21,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import urllib.parse
 import urllib.request
 import uuid
 
 TOOL_ID = "vps-tools-sshkeytool"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 PENDING = {"generating", "preparing", "await_key", "await_before", "await_after", "rollback_failed"}
 FINISHED = {"committed", "rolled_back"}
 MAX_INPUT = 1024 * 1024
@@ -1061,6 +1062,62 @@ def ask(prompt):
     return input(prompt + " [y/N] ").strip().lower() == "y"
 
 
+def read_private_key():
+    data = bytearray()
+    with open("/dev/tty", "rb", buffering=0) as terminal:
+        original = termios.tcgetattr(terminal)
+        hidden = original.copy()
+        hidden[3] &= ~(termios.ECHO | termios.ECHONL)
+        termios.tcsetattr(terminal, termios.TCSAFLUSH, hidden)
+        try:
+            print("请粘贴整段私钥（包括 BEGIN 和 END），末行按回车。输入不回显；空行或 Ctrl+C 取消。",
+                  flush=True)
+            while True:
+                line = terminal.readline(MAX_INPUT - len(data) + 1)
+                if len(data) + len(line) > MAX_INPUT:
+                    raise ToolError("私钥输入超过 1 MiB。")
+                if not line.strip():
+                    return None
+                data.extend(line)
+                if line.startswith(b"-----END "):
+                    break
+        finally:
+            termios.tcsetattr(terminal, termios.TCSAFLUSH, original)
+            print(flush=True)
+    header = re.fullmatch(rb"-----BEGIN ((?:(?:OPENSSH|RSA|EC|DSA|ENCRYPTED) )?PRIVATE KEY)-----",
+                          data.partition(b"\n")[0].strip())
+    if not header or line.strip() != b"-----END " + header[1] + b"-----":
+        raise ToolError("私钥头尾不匹配；请提供 OpenSSH 或 PEM 格式的完整私钥。")
+    return data
+
+
+def paste_private_key():
+    if not hasattr(os, "memfd_create") or not Path("/proc/self/fd").is_dir():
+        raise ToolError("当前系统不支持在内存中处理私钥；请选择在电脑上提取公钥。")
+    print("私钥会发送到当前 VPS。只在你信任的服务器上使用；跨服务器共用的私钥建议在电脑上提取公钥。")
+    if not ask("继续在 VPS 提取公钥？"):
+        return None
+    try:
+        data = read_private_key()
+        if data is None:
+            return None
+        with os.fdopen(os.memfd_create("sshkeytool-import"), "w+b") as private:
+            os.fchmod(private.fileno(), 0o600)
+            private.write(data)
+            private.seek(0)
+            print("正在提取公钥。如果私钥有口令，请按提示输入。", flush=True)
+            result = subprocess.run(["ssh-keygen", "-y", "-f", "/proc/self/fd/%d" % private.fileno()],
+                                    pass_fds=(private.fileno(),), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    env=dict(os.environ, SSH_ASKPASS_REQUIRE="never"))
+    except KeyboardInterrupt:
+        print("已取消私钥导入。")
+        return None
+    fields = result.stdout.split(None, 2)
+    if result.returncode or len(fields) < 2:
+        raise ToolError("无法从私钥提取公钥；请检查私钥格式、粘贴是否完整以及口令是否正确。")
+    return b" ".join(fields[:2]) + b"\n"
+
+
 def manual_confirm(manager, ident):
     if not sys.stdin.isatty():
         raise ToolError("手动确认需要交互终端；不能通过非交互参数跳过确认。")
@@ -1128,7 +1185,7 @@ def menu(manager, user="root"):
             show_status(info)
             if info["active"]:
                 show_confirmation_commands(manager.load(info["active"]["id"]))
-            print("1. 查看状态与判断依据\n2. 添加公钥\n3. 切换为仅密钥登录\n4. 查看 / 删除公钥\n"
+            print("1. 查看状态与判断依据\n2. 添加登录密钥\n3. 切换为仅密钥登录\n4. 查看 / 删除公钥\n"
                   "5. 恢复修改前配置\n6. 备份与操作记录\n7. 切换目标用户\n8. 自动生成新密钥对\n"
                   "9. 确认新连接 / 延期\n10. 手动确认已用密钥登录\n0. 返回")
             choice = input("请选择：").strip()
@@ -1137,9 +1194,23 @@ def menu(manager, user="root"):
             if choice == "1":
                 print(json.dumps(manager.status(user), ensure_ascii=False, indent=2))
             elif choice == "2":
-                source = input("来源：1. 粘贴公钥  2. 文件  3. GitHub  4. HTTPS URL：").strip()
-                if source == "1":
-                    data = input("请粘贴完整公钥：").encode()
+                print("1. 粘贴公钥\n2. 读取公钥文件\n3. 从 GitHub 导入\n4. 从 HTTPS URL 导入\n"
+                      "5. 只有私钥（在电脑上提取公钥）\n6. 粘贴私钥并提取公钥（在 VPS 上）\n0. 返回")
+                source = input("请选择密钥来源：").strip()
+                if source == "0":
+                    continue
+                if source in ("1", "5"):
+                    if source == "5":
+                        print("在你自己的电脑上打开本地终端，执行：")
+                        print('ssh-keygen -y -f "私钥文件路径"')
+                        print("把引号里的内容换成实际私钥路径。若私钥有口令，请在本地终端输入。")
+                        print("只复制命令输出的公钥。请勿在此粘贴私钥或口令。")
+                        public_key = input("请粘贴提取出来的整行公钥（回车返回）：").strip()
+                        if not public_key:
+                            continue
+                        data = public_key.encode()
+                    else:
+                        data = input("请粘贴完整公钥：").encode()
                 elif source == "2":
                     data = Path(input("公钥文件：").strip()).read_bytes()
                 elif source == "3":
@@ -1149,6 +1220,10 @@ def menu(manager, user="root"):
                     data = fetch_keys("https://github.com/" + github + ".keys")
                 elif source == "4":
                     data = fetch_keys(input("HTTPS URL：").strip())
+                elif source == "6":
+                    data = paste_private_key()
+                    if data is None:
+                        continue
                 else:
                     raise ToolError("无效来源。")
                 for k in manager.parse_keys(data):

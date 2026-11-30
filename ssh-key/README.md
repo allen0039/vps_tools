@@ -18,16 +18,16 @@ vpstools run sshkey
 独立安装器将程序安装到 `/usr/local/sbin/sshkeytool`，拒绝覆盖同名的其他程序。也可下载固定版本的独立发布包：
 
 ```bash
-curl -fsSL https://github.com/allen0039/vps_tools/releases/download/sshkeytool-v0.1.2/sshkeytool-0.1.2.tar.gz -o sshkeytool-0.1.2.tar.gz
-tar -xzf sshkeytool-0.1.2.tar.gz
-sudo bash sshkeytool-0.1.2/install.sh
+curl -fsSL https://github.com/allen0039/vps_tools/releases/download/sshkeytool-v0.1.3/sshkeytool-0.1.3.tar.gz -o sshkeytool-0.1.3.tar.gz
+tar -xzf sshkeytool-0.1.3.tar.gz
+sudo bash sshkeytool-0.1.3/install.sh
 ```
 
-[发布页](https://github.com/allen0039/vps_tools/releases/tag/sshkeytool-v0.1.2) 提供 SHA256 校验文件；统一安装器可从 GitHub/Gitee 获取仓库中的当前版本。
+[发布页](https://github.com/allen0039/vps_tools/releases/tag/sshkeytool-v0.1.3) 提供 SHA256 校验文件；统一安装器可从 GitHub/Gitee 获取仓库中的当前版本。
 
 ```text
 1. 查看状态与判断依据
-2. 添加公钥
+2. 添加登录密钥
 3. 切换为仅密钥登录
 4. 查看 / 删除公钥
 5. 恢复修改前配置
@@ -150,7 +150,17 @@ sshkeytool confirm 操作编号 --manual
 
 ## 导入、删除和恢复
 
-菜单支持粘贴、公钥文件、GitHub 用户名、HTTPS URL。导入前显示类型、指纹与备注供确认；首次导入也必须使用新密钥连接确认。命令模式的导入预览需要交互终端：
+菜单第 2 项支持粘贴公钥、读取公钥文件、GitHub 用户名和 HTTPS URL。如果手头只有私钥，选择 `2 → 5`，按提示在自己的电脑上运行：
+
+```bash
+ssh-keygen -y -f "私钥文件路径"
+```
+
+把路径换成实际私钥文件。若有口令，在本地终端输入，然后把输出的整行公钥粘贴回菜单。私钥和口令都留在电脑上。
+
+也可选择 `2 → 6`，确认后直接粘贴完整的 OpenSSH 或 PEM 私钥（包括 `BEGIN` 和 `END` 两行），然后按回车。输入不回显；加密私钥由 `ssh-keygen` 交互询问口令。工具在内存中提取公钥，不把私钥或口令写入文件、命令参数或操作记录。私钥和口令会到达 VPS，请只在信任的服务器上使用；共用的私钥建议选择 `2 → 5`。
+
+导入前会显示公钥类型和指纹供确认；导入后用对应的私钥建立新连接并确认。命令模式的导入预览需要交互终端：
 
 ```bash
 sudo sshkeytool keys add --user root --file /path/to/key.pub
